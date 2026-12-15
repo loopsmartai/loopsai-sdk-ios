@@ -65,6 +65,7 @@ public struct LoopsAIChatConfig: Sendable {
     public let widgetVersion: String?
     public let previewToken: String?
     public let agentVersion: String?
+    public let entryPoint: String?
 
     public init(
         agentId: String,
@@ -82,7 +83,8 @@ public struct LoopsAIChatConfig: Sendable {
         designMode: Bool = false,
         widgetVersion: String? = nil,
         previewToken: String? = nil,
-        agentVersion: String? = nil
+        agentVersion: String? = nil,
+        entryPoint: String? = nil
     ) {
         self.agentId = agentId
         self.environment = environment
@@ -100,6 +102,7 @@ public struct LoopsAIChatConfig: Sendable {
         self.widgetVersion = widgetVersion
         self.previewToken = previewToken
         self.agentVersion = agentVersion
+        self.entryPoint = entryPoint
     }
 
     var baseURL: URL { environment.baseURL }
@@ -128,6 +131,19 @@ public struct LoopsAIChatConfig: Sendable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    static let reservedOpenSources: Set<String> = [
+        "bubble", "search_escalation", "product_page", "product_question",
+        "suggest_size", "size_guide", "sidebar_deep_link", "bottom_bar_deep_link",
+        "bubble_deep_link", "deep_link"
+    ]
+
+    var normalizedEntryPoint: String? {
+        guard let normalized = entryPoint?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              normalized.range(of: "^[a-z0-9][a-z0-9_-]{0,63}$", options: .regularExpression) != nil,
+              !Self.reservedOpenSources.contains(normalized) else { return nil }
+        return normalized
+    }
+
     private var headerCacheKey: String {
         let slot = showCloseButton ? "\(closeButtonSlotWidth)" : "none"
         let layout = headerLayout.map { "\($0.left.map(\.rawValue))\($0.right.map(\.rawValue))" } ?? ""
@@ -153,7 +169,12 @@ public struct LoopsAIChatConfig: Sendable {
     /// the web runtime starts a new conversation and ignores any prior one
     /// (local cache + server's most-recent). The anon user (`_lsuid`) is kept so
     /// the new conversation still belongs to the same pseudonymous user.
-    func chatURL(anonUserId: String?, conversationId: String?, fresh: Bool = false) -> URL {
+    func chatURL(
+        anonUserId: String?,
+        conversationId: String?,
+        fresh: Bool = false,
+        entryPoint: String? = nil
+    ) -> URL {
         var components = URLComponents(
             url: baseURL.appendingPathComponent(agentId),
             resolvingAgainstBaseURL: false
@@ -187,6 +208,9 @@ public struct LoopsAIChatConfig: Sendable {
         }
         if developmentMode {
             queryItems.append(URLQueryItem(name: "dev", value: "1"))
+        }
+        if let entryPoint {
+            queryItems.append(URLQueryItem(name: "openIntent", value: entryPoint))
         }
 
         components.queryItems = queryItems

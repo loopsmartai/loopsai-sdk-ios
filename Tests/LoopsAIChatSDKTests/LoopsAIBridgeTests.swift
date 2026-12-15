@@ -102,7 +102,7 @@ final class LoopsAIBridgeTests: XCTestCase {
 
     @MainActor
     func testWarmPreloadDoesNotReportVisibilityUntilPresented() {
-        let fixture = makeWarmFixture()
+        let fixture = makeWarmFixture(entryPoint: "story_banner")
         defer { fixture.cleanup() }
         let vc = fixture.controller
 
@@ -128,7 +128,7 @@ final class LoopsAIBridgeTests: XCTestCase {
 
     @MainActor
     func testReadyAfterAppearanceDeliversPendingThenVisibility() {
-        let fixture = makeWarmFixture()
+        let fixture = makeWarmFixture(entryPoint: "story_banner")
         defer { fixture.cleanup() }
         let engine = fixture.engine
         let vc = fixture.controller
@@ -147,6 +147,28 @@ final class LoopsAIBridgeTests: XCTestCase {
             "last"
         )
         XCTAssertEqual(fixture.webView.envelopes[1]["payload"] as? [String: Bool], ["visible": true])
+    }
+
+    @MainActor
+    func testWarmEntryPointIsSentOnlyOnFirstVisibleTransition() {
+        let fixture = makeWarmFixture(entryPoint: " Story_Banner ")
+        defer { fixture.cleanup() }
+        let vc = fixture.controller
+
+        XCTAssertTrue(vc.webView === fixture.webView)
+        XCTAssertTrue(fixture.webView.envelopes.isEmpty)
+
+        vc.viewDidAppear(false)
+        let first = fixture.webView.envelopes.last?["payload"] as? [String: Any]
+        XCTAssertEqual(first?["visible"] as? Bool, true)
+        XCTAssertEqual(first?["openSource"] as? String, "story_banner")
+
+        vc.viewDidDisappear(false)
+        XCTAssertEqual(fixture.webView.envelopes.last?["payload"] as? [String: Bool], ["visible": false])
+
+        vc.viewDidAppear(false)
+        XCTAssertEqual(fixture.webView.names, ["widgetVisibility", "widgetVisibility", "widgetVisibility"])
+        XCTAssertEqual(fixture.webView.envelopes.last?["payload"] as? [String: Bool], ["visible": true])
     }
 
     @MainActor
@@ -270,7 +292,7 @@ private struct WarmFixture {
 }
 
 @MainActor
-private func makeWarmFixture() -> WarmFixture {
+private func makeWarmFixture(entryPoint: String? = nil) -> WarmFixture {
     let config = LoopsAIChatConfig(agentId: UUID().uuidString, showCloseButton: false)
     let webView = CapturingWebView(
         frame: .zero,
@@ -288,7 +310,11 @@ private func makeWarmFixture() -> WarmFixture {
     engine.isWebReady = true
     engine.loadedURL = config.chatURL(anonUserId: nil, conversationId: nil)
     LoopsChatWebViewPool.shared.store(engine, forKey: config.webCacheKey)
-    let controller = LoopsAIChatViewController(config: config)
+    let controller = LoopsAIChatViewController(config: LoopsAIChatConfig(
+        agentId: config.agentId,
+        showCloseButton: config.showCloseButton,
+        entryPoint: entryPoint
+    ))
     controller.loadViewIfNeeded()
     return WarmFixture(config: config, engine: engine, controller: controller, webView: webView)
 }

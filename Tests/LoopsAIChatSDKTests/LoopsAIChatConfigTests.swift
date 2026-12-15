@@ -47,6 +47,49 @@ final class LoopsAIChatConfigTests: XCTestCase {
         XCTAssertFalse(url.absoluteString.contains("locale="))
     }
 
+    func testEntryPointNormalizesValidSlugs() {
+        XCTAssertEqual(LoopsAIChatConfig(agentId: "agent_123", entryPoint: "story_banner").normalizedEntryPoint, "story_banner")
+        XCTAssertEqual(LoopsAIChatConfig(agentId: "agent_123", entryPoint: " \t9-STORY_BANNER\n").normalizedEntryPoint, "9-story_banner")
+        let maxLength = String(repeating: "a", count: 64)
+        XCTAssertEqual(LoopsAIChatConfig(agentId: "agent_123", entryPoint: maxLength).normalizedEntryPoint, maxLength)
+    }
+
+    func testEntryPointRejectsInvalidAndReservedSlugs() {
+        let invalid = ["", " \n", "_story", "-story", "story banner", "story.banner", "story\nbanner", "öykü", String(repeating: "a", count: 65)]
+        let reserved = [
+            "bubble", "search_escalation", "product_page", "product_question",
+            "suggest_size", "size_guide", "sidebar_deep_link", "bottom_bar_deep_link",
+            "bubble_deep_link", "deep_link"
+        ]
+        for raw in invalid + reserved.map({ " \($0.uppercased())\n" }) {
+            XCTAssertNil(LoopsAIChatConfig(agentId: "agent_123", entryPoint: raw).normalizedEntryPoint, "entryPoint: \(raw)")
+        }
+        XCTAssertNil(LoopsAIChatConfig(agentId: "agent_123").normalizedEntryPoint)
+    }
+
+    func testChatURLOnlyIncludesOpenIntentWhenPassed() {
+        let config = LoopsAIChatConfig(agentId: "agent_123", entryPoint: " Story_Banner ")
+        let freshURL = config.chatURL(
+            anonUserId: nil,
+            conversationId: nil,
+            fresh: true,
+            entryPoint: config.normalizedEntryPoint
+        )
+        let freshQuery = URLComponents(url: freshURL, resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(freshQuery?.first { $0.name == "openIntent" }?.value, "story_banner")
+        XCTAssertEqual(freshQuery?.first { $0.name == "fresh" }?.value, "true")
+        let url = config.chatURL(anonUserId: nil, conversationId: nil)
+        XCTAssertFalse(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "openIntent" } ?? true)
+    }
+
+    func testWebCacheKeyIgnoresEntryPoint() {
+        let base = LoopsAIChatConfig(agentId: "agent_123")
+        let story = LoopsAIChatConfig(agentId: "agent_123", entryPoint: "story_banner")
+        let footer = LoopsAIChatConfig(agentId: "agent_123", entryPoint: "footer")
+        XCTAssertEqual(base.webCacheKey, story.webCacheKey)
+        XCTAssertEqual(story.webCacheKey, footer.webCacheKey)
+    }
+
     func testWebCacheKeyIgnoresLocaleSpelling() {
         let regional = LoopsAIChatConfig(agentId: "agent_123", locale: "tr-TR")
         let base = LoopsAIChatConfig(agentId: "agent_123", locale: "tr")

@@ -28,6 +28,7 @@ open class LoopsAIChatViewController: UIViewController {
     /// `_lscid`, passes `fresh=true`). Seeded from `config.startFresh`.
     private lazy var startFreshOnNextLoad: Bool = config.startFresh
     private var pendingSearch: (query: String, productsOnly: Bool)?
+    private lazy var pendingEntryPoint: String? = config.normalizedEntryPoint
     private var hasAppeared = false
     private var reportedWidgetVisible = false
     private var isNotifyingReady = false
@@ -296,7 +297,8 @@ open class LoopsAIChatViewController: UIViewController {
         let url = config.chatURL(
             anonUserId: sessionStore.anonUserId,
             conversationId: fresh ? nil : sessionStore.conversationId(for: config.agentId),
-            fresh: fresh
+            fresh: fresh,
+            entryPoint: pendingEntryPoint
         )
         engine?.loadedURL = url
         webView?.load(URLRequest(url: url))
@@ -354,6 +356,7 @@ open class LoopsAIChatViewController: UIViewController {
     /// - Parameter productsOnly: `true` (default) for AI product search; `false`
     ///   to escalate the query into the conversation.
     public func openWithSearch(_ query: String, productsOnly: Bool = true) {
+        pendingEntryPoint = nil
         guard let webView, isWebReady else {
             pendingSearch = (query, productsOnly)
             return
@@ -435,7 +438,12 @@ open class LoopsAIChatViewController: UIViewController {
         guard let webView, isWebReady, engine?.presenter === self,
               reportedWidgetVisible != visible else { return }
         reportedWidgetVisible = visible
-        bridge.send(.widgetVisibility, payload: ["visible": visible], to: webView)
+        var payload: [String: Any] = ["visible": visible]
+        if visible, let openSource = pendingEntryPoint {
+            payload["openSource"] = openSource
+            pendingEntryPoint = nil
+        }
+        bridge.send(.widgetVisibility, payload: payload, to: webView)
     }
 
     private func reportWidgetVisibleIfReady() {
@@ -465,6 +473,7 @@ open class LoopsAIChatViewController: UIViewController {
         }
         if let pending = pendingSearch, let webView {
             pendingSearch = nil
+            pendingEntryPoint = nil
             bridge.send(
                 .searchEscalation,
                 payload: ["query": pending.query, "isOnlySearchProducts": pending.productsOnly],
