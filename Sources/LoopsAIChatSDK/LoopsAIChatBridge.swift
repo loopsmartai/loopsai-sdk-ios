@@ -97,15 +97,52 @@ final class LoopsAIChatBridge: NSObject, WKScriptMessageHandler {
         case .conversationActive:
             delegate?.loopsAIChatDidBecomeConversationActive(vc)
 
+        case .productQuestionStatus:
+            vc.didReceiveProductQuestionStatus(payload)
+
         case .newChatStarted:
             delegate?.loopsAIChat(vc, didReceiveMessageEvent: ["action": action.rawValue])
 
         case .overlayOpen, .overlayClosed:
             delegate?.loopsAIChat(vc, didReceiveMessageEvent: ["action": action.rawValue])
 
+        case .cartRequest:
+            handleCartRequest(message, vc: vc)
+
         case .ready, .persistSession, .trackEvent:
             break  // handled above
         }
+    }
+
+    private func handleCartRequest(_ message: LoopsAIInboundMessage, vc: LoopsAIChatViewController) {
+        guard let webView = vc.webView else { return }
+        let payload = message.payload
+        let requestId = message.requestId ?? (payload["requestId"] as? String) ?? ""
+        let operationRaw = payload["operation"] as? String
+        let quantity: Int?
+        if let intValue = payload["quantity"] as? Int {
+            quantity = intValue
+        } else if let numberValue = payload["quantity"] as? NSNumber {
+            quantity = numberValue.intValue
+        } else {
+            quantity = nil
+        }
+        guard let operationRaw, let operation = LoopsCartOperation(rawValue: operationRaw) else {
+            let result = LoopsCartResult(
+                requestId: requestId,
+                success: false,
+                reason: .unknownError
+            )
+            sendCartResult(result, operationRawValue: operationRaw, to: webView)
+            return
+        }
+        let request = LoopsCartRequest(
+            requestId: requestId,
+            operation: operation,
+            productCode: payload["productCode"] as? String,
+            quantity: quantity
+        )
+        vc.handleCartRequest(request)
     }
 
     private static func parseQuote(_ payload: [String: Any]) -> LoopsProductQuote? {
@@ -139,7 +176,7 @@ final class LoopsAIChatBridge: NSObject, WKScriptMessageHandler {
         inject(envelope, into: webView)
     }
 
-    func sendInitConfig(to webView: WKWebView, config: LoopsAIChatConfig) {
+    func sendInitConfig(to webView: WKWebView, config: LoopsAIChatConfig, hasCartHandler: Bool = false) {
         // Merge any explicit flow-mode flag overrides; absent flags keep the
         // server-resolved agent config.
         var cfg: [String: Any] = ["alwaysShowCloseButton": false]
@@ -150,7 +187,28 @@ final class LoopsAIChatBridge: NSObject, WKScriptMessageHandler {
         // (mirrors the web widget's designMode / developmentMode). Only sent when on.
         if config.developmentMode { cfg["developmentMode"] = true }
         if config.designMode { cfg["designMode"] = true }
-        send(.initConfig, payload: ["config": cfg], to: webView)
+        var payload: [String: Any] = ["config": cfg]
+        payload["hostCapabilities"] = hasCartHandler ? ["cart"] : []
+        send(.initConfig, payload: payload, to: webView)
+    }
+
+    func sendCartResult(_ result: LoopsCartResult, operation: LoopsCartOperation, to webView: WKWebView) {
+        sendCartResult(result, operationRawValue: operation.rawValue, to: webView)
+    }
+
+    func sendCartResult(_ result: LoopsCartResult, operationRawValue: String?, to webView: WKWebView) {
+        var payload: [String: Any] = [
+            "requestId": result.requestId,
+            "success": result.success
+        ]
+        if let operationRawValue { payload["operation"] = operationRawValue }
+        if let reason = result.reason { payload["reason"] = reason.rawValue }
+        if let cart = result.cart { payload["cart"] = cart.toPayload() }
+        send(.cartResult, payload: payload, requestId: result.requestId, to: webView)
+    }
+
+    func sendCartUpdated(_ snapshot: LoopsCartSnapshot, to webView: WKWebView) {
+        send(.cartUpdated, payload: ["cart": snapshot.toPayload()], to: webView)
     }
 
     func sendInitContext(to webView: WKWebView, config: LoopsAIChatConfig) {

@@ -47,6 +47,50 @@ final class LoopsAIChatConfigTests: XCTestCase {
         XCTAssertFalse(url.absoluteString.contains("locale="))
     }
 
+    func testEntryPointNormalizesValidSlugs() {
+        XCTAssertEqual(LoopsAIChatConfig(agentId: "agent_123", entryPoint: "story_banner").normalizedEntryPoint, "story_banner")
+        XCTAssertEqual(LoopsAIChatConfig(agentId: "agent_123", entryPoint: " \t9-STORY_BANNER\n").normalizedEntryPoint, "9-story_banner")
+        let maxLength = String(repeating: "a", count: 64)
+        XCTAssertEqual(LoopsAIChatConfig(agentId: "agent_123", entryPoint: maxLength).normalizedEntryPoint, maxLength)
+    }
+
+    func testEntryPointRejectsInvalidAndReservedSlugs() {
+        let invalid = ["", " \n", "_story", "-story", "story banner", "story.banner", "story\nbanner", "öykü", String(repeating: "a", count: 65)]
+        let reserved = [
+            "bubble", "search_escalation", "product_page", "product_view",
+            "quick_question", "pdp_question", "product_question", "suggest_size",
+            "size_guide", "sidebar_deep_link", "bottom_bar_deep_link",
+            "bubble_deep_link", "campaign_deep_link", "deep_link"
+        ]
+        for raw in invalid + reserved.map({ " \($0.uppercased())\n" }) {
+            XCTAssertNil(LoopsAIChatConfig(agentId: "agent_123", entryPoint: raw).normalizedEntryPoint, "entryPoint: \(raw)")
+        }
+        XCTAssertNil(LoopsAIChatConfig(agentId: "agent_123").normalizedEntryPoint)
+    }
+
+    func testChatURLOnlyIncludesOpenIntentWhenPassed() {
+        let config = LoopsAIChatConfig(agentId: "agent_123", entryPoint: " Story_Banner ")
+        let freshURL = config.chatURL(
+            anonUserId: nil,
+            conversationId: nil,
+            fresh: true,
+            openIntent: config.normalizedEntryPoint
+        )
+        let freshQuery = URLComponents(url: freshURL, resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(freshQuery?.first { $0.name == "openIntent" }?.value, "story_banner")
+        XCTAssertEqual(freshQuery?.first { $0.name == "fresh" }?.value, "true")
+        let url = config.chatURL(anonUserId: nil, conversationId: nil)
+        XCTAssertFalse(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "openIntent" } ?? true)
+    }
+
+    func testWebCacheKeyIgnoresEntryPoint() {
+        let base = LoopsAIChatConfig(agentId: "agent_123")
+        let story = LoopsAIChatConfig(agentId: "agent_123", entryPoint: "story_banner")
+        let footer = LoopsAIChatConfig(agentId: "agent_123", entryPoint: "footer")
+        XCTAssertEqual(base.webCacheKey, story.webCacheKey)
+        XCTAssertEqual(story.webCacheKey, footer.webCacheKey)
+    }
+
     func testWebCacheKeyIgnoresLocaleSpelling() {
         let regional = LoopsAIChatConfig(agentId: "agent_123", locale: "tr-TR")
         let base = LoopsAIChatConfig(agentId: "agent_123", locale: "tr")
@@ -185,5 +229,44 @@ final class LoopsAIChatConfigTests: XCTestCase {
         for config in variants { XCTAssertNotEqual(base.webCacheKey, config.webCacheKey) }
         let padded = LoopsAIChatConfig(agentId: "agent_123", widgetVersion: " \nv7 ", previewToken: " one\n", agentVersion: "\tv3\n")
         XCTAssertEqual(base.webCacheKey, padded.webCacheKey)
+    }
+
+    func testChatURLEncodesInitialSearchWithSuppressWelcome() {
+        let config = LoopsAIChatConfig(agentId: "agt", initialSearchQuery: "linen shirt")
+        let url = config.chatURL(anonUserId: nil, conversationId: nil).absoluteString
+        XCTAssertTrue(url.contains("initialSearch=linen%20shirt"))
+        XCTAssertTrue(url.contains("searchProductsOnly=true"))
+        XCTAssertTrue(url.contains("suppressWelcome=true"))
+    }
+
+    func testChatURLEncodesSearchProductsOnlyFalse() {
+        let config = LoopsAIChatConfig(agentId: "agt", initialSearchQuery: "shoes", initialSearchProductsOnly: false)
+        let url = config.chatURL(anonUserId: nil, conversationId: nil).absoluteString
+        XCTAssertTrue(url.contains("initialSearch=shoes"))
+        XCTAssertTrue(url.contains("searchProductsOnly=false"))
+    }
+
+    func testChatURLOmitsInitialSearchWhenNilOrBlank() {
+        let nilUrl = LoopsAIChatConfig(agentId: "agt").chatURL(anonUserId: nil, conversationId: nil).absoluteString
+        XCTAssertFalse(nilUrl.contains("initialSearch"))
+        XCTAssertFalse(nilUrl.contains("suppressWelcome"))
+        let blankUrl = LoopsAIChatConfig(agentId: "agt", initialSearchQuery: "   ").chatURL(anonUserId: nil, conversationId: nil).absoluteString
+        XCTAssertFalse(blankUrl.contains("initialSearch"))
+        XCTAssertFalse(blankUrl.contains("suppressWelcome"))
+    }
+
+    func testChatURLOmitsInitialSearchWhenDisabled() {
+        let config = LoopsAIChatConfig(agentId: "agt", initialSearchQuery: "linen shirt", initialSearchProductsOnly: false)
+        let url = config.chatURL(
+            anonUserId: "anon_1",
+            conversationId: nil,
+            fresh: true,
+            includeInitialSearch: false
+        )
+        let names = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name) ?? []
+        XCTAssertTrue(names.contains("fresh"))
+        XCTAssertFalse(names.contains("initialSearch"))
+        XCTAssertFalse(names.contains("searchProductsOnly"))
+        XCTAssertFalse(names.contains("suppressWelcome"))
     }
 }

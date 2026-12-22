@@ -5,7 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.5.0] - 2026-12-22
+
+### Added — native cart bridge & VTO media playback
+
+- **Native cart bridge (`LoopsAICartHandler`)**: attach a `cartHandler` via `LoopsAIChat.present`, `LoopsAIChat.makeViewController`, `LoopsAIChatView`, or `LoopsAIChatViewController.cartHandler`, and push external native cart changes with `notifyCartUpdated(_:)`. Requires the Loops AI web chat runtime with mobile SDK cart support; older web runtimes safely ignore the capability.
+- **`cartHandler` ownership**: `LoopsAIChatViewController` strongly retains `cartHandler` so short-lived adapter instances stay alive during async cart calls; handlers must avoid strongly capturing the chat view controller (use `[weak vc]` / `[weak self]` to prevent retain cycles).
+- **WebView inline media autoplay**: `WKWebViewConfiguration` sets `allowsInlineMediaPlayback = true` and `mediaTypesRequiringUserActionForPlayback = []` so VTO camera preview plays inline without a user gesture. Because WebKit has no per-element autoplay allowlist, this applies to all media elements inside the chat WebView.
 
 ### Added
 

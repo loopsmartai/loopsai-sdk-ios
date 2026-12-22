@@ -67,6 +67,7 @@ public struct LoopsAIChatView: UIViewControllerRepresentable {
     }
 
     private let config: LoopsAIChatConfig
+    private var cartHandler: LoopsAICartHandler?
     private var onClose: (() -> Void)?
     private var onOpenURL: ((URL) -> Void)?
     private var onReady: (() -> Void)?
@@ -77,6 +78,7 @@ public struct LoopsAIChatView: UIViewControllerRepresentable {
 
     public init(
         config: LoopsAIChatConfig,
+        cartHandler: LoopsAICartHandler? = nil,
         onClose: (() -> Void)? = nil,
         onOpenURL: ((URL) -> Void)? = nil,
         onReady: (() -> Void)? = nil,
@@ -86,6 +88,7 @@ public struct LoopsAIChatView: UIViewControllerRepresentable {
         onError: ((LoopsError) -> Void)? = nil
     ) {
         self.config = config
+        self.cartHandler = cartHandler
         self.onClose = onClose
         self.onOpenURL = onOpenURL
         self.onReady = onReady
@@ -108,7 +111,7 @@ public struct LoopsAIChatView: UIViewControllerRepresentable {
     }
 
     public func makeUIViewController(context: Context) -> LoopsAIChatViewController {
-        LoopsAIChatViewController(config: config, delegate: context.coordinator)
+        LoopsAIChatViewController(config: config, delegate: context.coordinator, cartHandler: cartHandler)
     }
 
     public func updateUIViewController(_ uiViewController: LoopsAIChatViewController, context: Context) {
@@ -121,5 +124,6 @@ public struct LoopsAIChatView: UIViewControllerRepresentable {
         c.onAnalyticsEvent = onAnalyticsEvent
         c.onError = onError
         uiViewController.delegate = c
+        uiViewController.cartHandler = cartHandler
     }
 }

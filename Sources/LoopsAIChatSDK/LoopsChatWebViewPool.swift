@@ -91,8 +91,9 @@ final class LoopsChatEngine {
         isWebReady = true
         if !didSendInit {
             didSendInit = true
-            bridge.sendInitConfig(to: webView, config: config)
-            bridge.sendInitContext(to: webView, config: config)
+            let activeConfig = presenter?.config ?? config
+            bridge.sendInitConfig(to: webView, config: activeConfig, hasCartHandler: presenter?.cartHandler != nil)
+            bridge.sendInitContext(to: webView, config: activeConfig)
         }
         presenter?.engineDidBecomeReady()
     }
@@ -140,6 +141,7 @@ final class LoopsChatWebViewPool {
         configuration.userContentController = WKUserContentController()
         configuration.websiteDataStore = .default()
         configuration.allowsInlineMediaPlayback = true
+        configuration.mediaTypesRequiringUserActionForPlayback = []
         if #available(iOS 15.4, *) {
             configuration.preferences.isElementFullscreenEnabled = false
         }

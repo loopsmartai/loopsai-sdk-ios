@@ -65,6 +65,10 @@ public struct LoopsAIChatConfig: Sendable {
     public let widgetVersion: String?
     public let previewToken: String?
     public let agentVersion: String?
+    public let productQuestion: LoopsProductQuestion?
+    public let entryPoint: String?
+    public let initialSearchQuery: String?
+    public let initialSearchProductsOnly: Bool
 
     public init(
         agentId: String,
@@ -82,7 +86,11 @@ public struct LoopsAIChatConfig: Sendable {
         designMode: Bool = false,
         widgetVersion: String? = nil,
         previewToken: String? = nil,
-        agentVersion: String? = nil
+        agentVersion: String? = nil,
+        productQuestion: LoopsProductQuestion? = nil,
+        entryPoint: String? = nil,
+        initialSearchQuery: String? = nil,
+        initialSearchProductsOnly: Bool = true
     ) {
         self.agentId = agentId
         self.environment = environment
@@ -100,6 +108,10 @@ public struct LoopsAIChatConfig: Sendable {
         self.widgetVersion = widgetVersion
         self.previewToken = previewToken
         self.agentVersion = agentVersion
+        self.productQuestion = productQuestion
+        self.entryPoint = entryPoint
+        self.initialSearchQuery = initialSearchQuery
+        self.initialSearchProductsOnly = initialSearchProductsOnly
     }
 
     var baseURL: URL { environment.baseURL }
@@ -128,6 +140,26 @@ public struct LoopsAIChatConfig: Sendable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    var normalizedInitialSearchQuery: String? {
+        let trimmed = initialSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static let reservedOpenSources: Set<String> = [
+        "bubble", "search_escalation", "product_page", "product_view",
+        "quick_question", "pdp_question", "product_question", "suggest_size",
+        "size_guide", "sidebar_deep_link", "bottom_bar_deep_link",
+        "bubble_deep_link", "deep_link"
+    ]
+
+    var normalizedEntryPoint: String? {
+        guard let normalized = entryPoint?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              normalized.range(of: "^[a-z0-9][a-z0-9_-]{0,63}$", options: .regularExpression) != nil,
+              !Self.reservedOpenSources.contains(normalized),
+              !normalized.hasSuffix("_deep_link") else { return nil }
+        return normalized
+    }
+
     private var headerCacheKey: String {
         let slot = showCloseButton ? "\(closeButtonSlotWidth)" : "none"
         let layout = headerLayout.map { "\($0.left.map(\.rawValue))\($0.right.map(\.rawValue))" } ?? ""
@@ -153,7 +185,13 @@ public struct LoopsAIChatConfig: Sendable {
     /// the web runtime starts a new conversation and ignores any prior one
     /// (local cache + server's most-recent). The anon user (`_lsuid`) is kept so
     /// the new conversation still belongs to the same pseudonymous user.
-    func chatURL(anonUserId: String?, conversationId: String?, fresh: Bool = false) -> URL {
+    func chatURL(
+        anonUserId: String?,
+        conversationId: String?,
+        fresh: Bool = false,
+        openIntent: String? = nil,
+        includeInitialSearch: Bool = true
+    ) -> URL {
         var components = URLComponents(
             url: baseURL.appendingPathComponent(agentId),
             resolvingAgainstBaseURL: false
@@ -173,6 +211,9 @@ public struct LoopsAIChatConfig: Sendable {
         } else if let conversationId {
             queryItems.append(URLQueryItem(name: "_lscid", value: conversationId))
         }
+        if let openIntent {
+            queryItems.append(URLQueryItem(name: "openIntent", value: openIntent))
+        }
         if let normalizedLocale {
             queryItems.append(URLQueryItem(name: "locale", value: normalizedLocale))
         }
@@ -187,6 +228,11 @@ public struct LoopsAIChatConfig: Sendable {
         }
         if developmentMode {
             queryItems.append(URLQueryItem(name: "dev", value: "1"))
+        }
+        if includeInitialSearch, let query = normalizedInitialSearchQuery {
+            queryItems.append(URLQueryItem(name: "initialSearch", value: query))
+            queryItems.append(URLQueryItem(name: "searchProductsOnly", value: initialSearchProductsOnly ? "true" : "false"))
+            queryItems.append(URLQueryItem(name: "suppressWelcome", value: "true"))
         }
 
         components.queryItems = queryItems
