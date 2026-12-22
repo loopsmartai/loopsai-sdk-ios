@@ -33,6 +33,8 @@ enum LoopsAIBridgeProtocol {
         case persistSession
         case overlayOpen
         case overlayClosed
+        case cartRequest
+        case productQuestionStatus  // ACK for a sendProductQuestion intent
     }
 
     /// Native → web action names the SDK sends.
@@ -54,6 +56,9 @@ enum LoopsAIBridgeProtocol {
         case closeOverlays           // dispatch loopsai:close-overlays in the runtime
         case mobileStateChange       // rotation / size-class change → re-evaluate layout
         case widgetVisibility
+        case cartResult
+        case cartUpdated
+        case sendProductQuestion     // PDP quick-question intent (preset or custom)
     }
 }
 

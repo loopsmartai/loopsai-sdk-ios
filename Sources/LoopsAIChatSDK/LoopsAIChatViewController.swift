@@ -11,6 +11,18 @@ open class LoopsAIChatViewController: UIViewController {
 
     public weak var delegate: LoopsAIChatDelegate?
 
+    public var cartHandler: LoopsAICartHandler? {
+        didSet {
+            let hadHandler = oldValue != nil
+            let hasHandler = cartHandler != nil
+            guard hadHandler != hasHandler,
+                  let engine,
+                  engine.presenter === self,
+                  engine.isWebReady else { return }
+            bridge.sendInitConfig(to: engine.webView, config: config, hasCartHandler: hasHandler)
+        }
+    }
+
     /// The presented runtime (WKWebView + bridge + ready state). Borrowed warm
     /// from `LoopsChatWebViewPool` when keep-alive is on, otherwise created cold.
     private var engine: LoopsChatEngine!
@@ -28,9 +40,21 @@ open class LoopsAIChatViewController: UIViewController {
     /// `_lscid`, passes `fresh=true`). Seeded from `config.startFresh`.
     private lazy var startFreshOnNextLoad: Bool = config.startFresh
     private var pendingSearch: (query: String, productsOnly: Bool)?
+    private var pendingProductQuestion: [String: Any]?
+    private var bootstrapInFlight = false
+    private var productQuestionNavigationInFlight = false
+    private lazy var pendingEntryPoint: String? = config.normalizedEntryPoint
+    private var loadedEntryPointInURL = false
     private var hasAppeared = false
     private var reportedWidgetVisible = false
     private var isNotifyingReady = false
+    private var contentRevealed = false
+    private var dispatchedEntryAction = false
+    private var revealFallbackWorkItem: DispatchWorkItem?
+    private var pendingLaunchSearch: (query: String, productsOnly: Bool)?
+    private var launchSearchNavigationInFlight = false
+    internal var sessionBootstrap: ((@escaping () -> Void) -> Void)?
+    internal var webViewFactory: ((WKWebViewConfiguration) -> WKWebView)?
     private let activityIndicator = UIActivityIndicatorView(style: .medium)
     private var errorView: UIView?
     private var closeButton: UIButton?
@@ -39,12 +63,19 @@ open class LoopsAIChatViewController: UIViewController {
     public init(
         config: LoopsAIChatConfig,
         delegate: LoopsAIChatDelegate? = nil,
+        cartHandler: LoopsAICartHandler? = nil,
         sessionStore: LoopsSessionStore = LoopsSessionStore()
     ) {
         self.config = config
         self.sessionStore = sessionStore
         super.init(nibName: nil, bundle: nil)
         self.delegate = delegate
+        self.cartHandler = cartHandler
+        pendingProductQuestion = config.productQuestion?
+            .bridgePayload(intentId: UUID().uuidString)
+        if let query = config.normalizedInitialSearchQuery {
+            pendingLaunchSearch = (query, config.initialSearchProductsOnly)
+        }
         modalPresentationStyle = .fullScreen
     }
 
@@ -62,7 +93,7 @@ open class LoopsAIChatViewController: UIViewController {
             setupCloseButton()
         }
 
-        if reusedWarmEngine && !config.startFresh {
+        if reusedWarmEngine && !config.startFresh && pendingProductQuestion == nil {
             // Warm path: the runtime is already loaded + ready — reattach with no
             // network, no reload, no JS re-execution. Instant reopen.
             resumeWarmEngine()
@@ -145,7 +176,7 @@ open class LoopsAIChatViewController: UIViewController {
         let configuration = LoopsChatWebViewPool.shared.makeConfiguration()
         configuration.userContentController.add(newBridge, name: LoopsAIChatBridge.handlerName)
 
-        let wv = WKWebView(frame: .zero, configuration: configuration)
+        let wv = webViewFactory?(configuration) ?? WKWebView(frame: .zero, configuration: configuration)
         wv.scrollView.contentInsetAdjustmentBehavior = .never
         wv.scrollView.bounces = false
         wv.isOpaque = false
@@ -176,9 +207,20 @@ open class LoopsAIChatViewController: UIViewController {
     /// its entry-point intent (suggestSize / VTO / search) on the warm WebView.
     private func resumeWarmEngine() {
         activityIndicator.stopAnimating()
-        webView?.alpha = 1
-        closeButton?.alpha = 1
         // borrowWarmEngine only hands out ready engines, so `isWebReady` is true.
+        if let webView {
+            bridge.sendInitConfig(to: webView, config: config, hasCartHandler: cartHandler != nil)
+        }
+        if let launchSearch = pendingLaunchSearch, let webView {
+            pendingLaunchSearch = nil
+            launchSearchNavigationInFlight = false
+            dispatchedEntryAction = true
+            bridge.send(
+                .searchEscalation,
+                payload: ["query": launchSearch.query, "isOnlySearchProducts": launchSearch.productsOnly],
+                to: webView
+            )
+        }
         engineDidBecomeReady()
     }
 
@@ -273,10 +315,20 @@ open class LoopsAIChatViewController: UIViewController {
     /// with `_lsuid` / `_lscid` injected. Falls back to the cached session (or
     /// none) if bootstrap fails — the web runtime can still self-bootstrap.
     private func bootstrapSessionThenLoad() {
+        bootstrapInFlight = true
+        if let sessionBootstrap {
+            sessionBootstrap { [weak self] in
+                guard let self else { return }
+                self.bootstrapInFlight = false
+                self.loadChat()
+            }
+            return
+        }
         let bootstrapper = LoopsSessionBootstrapper(baseURL: config.baseURL, store: sessionStore)
         bootstrapper.bootstrap(agentId: config.agentId) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.bootstrapInFlight = false
                 if case .failure(let error) = result {
                     self.delegate?.loopsAIChat(self, didFailWith: error)
                 }
@@ -291,12 +343,19 @@ open class LoopsAIChatViewController: UIViewController {
         activityIndicator.startAnimating()
         // `startFreshOnNextLoad` is one-shot: consume it so a later reload (e.g.
         // retry) resumes normally once the new conversation has been persisted.
-        let fresh = startFreshOnNextLoad
+        let productQuestionOpen = pendingProductQuestion != nil
+        productQuestionNavigationInFlight = productQuestionOpen
+        let fresh = startFreshOnNextLoad || productQuestionOpen
         startFreshOnNextLoad = false
+        loadedEntryPointInURL = pendingEntryPoint != nil && !productQuestionOpen
+        let includeInitialSearch = pendingLaunchSearch != nil && !productQuestionOpen
+        launchSearchNavigationInFlight = includeInitialSearch
         let url = config.chatURL(
             anonUserId: sessionStore.anonUserId,
             conversationId: fresh ? nil : sessionStore.conversationId(for: config.agentId),
-            fresh: fresh
+            fresh: fresh,
+            openIntent: productQuestionOpen ? "product_question" : pendingEntryPoint,
+            includeInitialSearch: includeInitialSearch
         )
         engine?.loadedURL = url
         webView?.load(URLRequest(url: url))
@@ -315,6 +374,7 @@ open class LoopsAIChatViewController: UIViewController {
     }
 
     public func startVirtualTryOn(product: [String: String]) {
+        markEntryActionDispatch()
         guard let webView, isWebReady else { return }
         bridge.send(.startVirtualTryOn, payload: ["product": product], to: webView)
     }
@@ -336,11 +396,13 @@ open class LoopsAIChatViewController: UIViewController {
     /// - Parameter product: product context; **must include `productCode`** (or
     ///   `code`). The runtime resolves the full product by code and renders the card.
     public func quoteProduct(product: [String: String]) {
+        markEntryActionDispatch()
         guard let webView, isWebReady else { return }
         bridge.send(.quoteProduct, payload: ["product": product], to: webView)
     }
 
     public func suggestSize() {
+        markEntryActionDispatch()
         guard let webView, isWebReady else { return }
         bridge.send(.suggestSize, to: webView)
     }
@@ -354,6 +416,12 @@ open class LoopsAIChatViewController: UIViewController {
     /// - Parameter productsOnly: `true` (default) for AI product search; `false`
     ///   to escalate the query into the conversation.
     public func openWithSearch(_ query: String, productsOnly: Bool = true) {
+        markEntryActionDispatch()
+        pendingProductQuestion = nil
+        pendingLaunchSearch = nil
+        launchSearchNavigationInFlight = false
+        pendingEntryPoint = nil
+        loadedEntryPointInURL = false
         guard let webView, isWebReady else {
             pendingSearch = (query, productsOnly)
             return
@@ -363,6 +431,26 @@ open class LoopsAIChatViewController: UIViewController {
             payload: ["query": query, "isOnlySearchProducts": productsOnly],
             to: webView
         )
+    }
+
+    public func askProductQuestion(
+        _ question: String,
+        product: [String: String],
+        source: LoopsProductQuestionSource = .preset
+    ) {
+        guard let payload = LoopsProductQuestion(
+            question: question,
+            product: product,
+            source: source
+        ).bridgePayload(intentId: UUID().uuidString) else { return }
+        pendingProductQuestion = payload
+        pendingSearch = nil
+        pendingLaunchSearch = nil
+        launchSearchNavigationInFlight = false
+        sessionStore.setConversationId(nil, for: config.agentId)
+        guard engine != nil else { return }
+        isWebReady = false
+        if !bootstrapInFlight { loadChat() }
     }
 
     /// Sync a known customer into the conversation
@@ -387,6 +475,9 @@ open class LoopsAIChatViewController: UIViewController {
     /// conversation is persisted back natively once the web runtime reports it
     /// (`persistSession`), so a later relaunch resumes *it*.
     public func startNewConversation() {
+        pendingProductQuestion = nil
+        pendingLaunchSearch = nil
+        launchSearchNavigationInFlight = false
         sessionStore.setConversationId(nil, for: config.agentId)
         startFreshOnNextLoad = true
         isWebReady = false
@@ -435,7 +526,15 @@ open class LoopsAIChatViewController: UIViewController {
         guard let webView, isWebReady, engine?.presenter === self,
               reportedWidgetVisible != visible else { return }
         reportedWidgetVisible = visible
-        bridge.send(.widgetVisibility, payload: ["visible": visible], to: webView)
+        var payload: [String: Any] = ["visible": visible]
+        if visible, let openSource = pendingEntryPoint {
+            if !loadedEntryPointInURL {
+                payload["openSource"] = openSource
+            }
+            pendingEntryPoint = nil
+            loadedEntryPointInURL = false
+        }
+        bridge.send(.widgetVisibility, payload: payload, to: webView)
     }
 
     private func reportWidgetVisibleIfReady() {
@@ -459,22 +558,106 @@ open class LoopsAIChatViewController: UIViewController {
     /// owned by the engine so they survive while the chat is closed.
     func engineDidBecomeReady() {
         activityIndicator.stopAnimating()
-        UIView.animate(withDuration: 0.2) {
-            self.webView?.alpha = 1
-            self.closeButton?.alpha = 1
+        if launchSearchNavigationInFlight {
+            pendingLaunchSearch = nil
+            launchSearchNavigationInFlight = false
         }
+        var dispatched = false
         if let pending = pendingSearch, let webView {
             pendingSearch = nil
+            pendingEntryPoint = nil
+            loadedEntryPointInURL = false
             bridge.send(
                 .searchEscalation,
                 payload: ["query": pending.query, "isOnlySearchProducts": pending.productsOnly],
                 to: webView
             )
+            dispatched = true
+        }
+        if let intent = pendingProductQuestion, let webView, !productQuestionNavigationInFlight {
+            bridge.send(.sendProductQuestion, payload: intent, to: webView)
         }
         isNotifyingReady = true
         delegate?.loopsAIChatDidBecomeReady(self)
         isNotifyingReady = false
+        if dispatchedEntryAction { dispatched = true }
+        if dispatched {
+            deferRevealAfterEntryAction()
+        } else {
+            revealContent()
+        }
         reportWidgetVisibleIfReady()
+    }
+
+    private func revealContent() {
+        guard !contentRevealed else { return }
+        contentRevealed = true
+        revealFallbackWorkItem?.cancel()
+        revealFallbackWorkItem = nil
+        UIView.animate(withDuration: 0.2) {
+            self.webView?.alpha = 1
+            self.closeButton?.alpha = 1
+        }
+    }
+
+    private func markEntryActionDispatch() {
+        if isNotifyingReady { dispatchedEntryAction = true }
+    }
+
+    private func deferRevealAfterEntryAction() {
+        guard let webView else {
+            revealContent()
+            return
+        }
+        webView.callAsyncJavaScript(
+            "await new Promise(function(r){requestAnimationFrame(function(){requestAnimationFrame(r)})})",
+            arguments: [:],
+            in: nil,
+            in: .page
+        ) { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.revealContent()
+            }
+        }
+        let fallback = DispatchWorkItem { [weak self] in
+            guard let self, !self.contentRevealed else { return }
+            self.revealContent()
+        }
+        revealFallbackWorkItem = fallback
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: fallback)
+    }
+
+    public func notifyCartUpdated(_ snapshot: LoopsCartSnapshot) {
+        guard let webView, isWebReady else { return }
+        bridge.sendCartUpdated(snapshot, to: webView)
+    }
+
+    func handleCartRequest(_ request: LoopsCartRequest) {
+        guard let handler = cartHandler else {
+            if let webView {
+                bridge.sendCartResult(
+                    .failure(requestId: request.requestId, reason: .notSupported),
+                    operation: request.operation,
+                    to: webView
+                )
+            }
+            return
+        }
+        let guardBox = CartReplyGuard()
+        handler.loopsAIChat(request) { [weak self] result in
+            guard guardBox.claim() else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let webView = self.webView else { return }
+                self.bridge.sendCartResult(result, operation: request.operation, to: webView)
+            }
+        }
+    }
+
+    func didReceiveProductQuestionStatus(_ payload: [String: Any]) {
+        guard !productQuestionNavigationInFlight,
+              let intentId = payload["intentId"] as? String,
+              intentId == pendingProductQuestion?["intentId"] as? String else { return }
+        pendingProductQuestion = nil
     }
 
     /// The web runtime asked the host to refresh an auth token.
@@ -553,7 +736,7 @@ open class LoopsAIChatViewController: UIViewController {
         errorView = nil
     }
 
-    @objc private func retryTapped() {
+    @objc func retryTapped() {
         loadChat()
     }
 
@@ -593,6 +776,10 @@ open class LoopsAIChatViewController: UIViewController {
 
     private func teardownEngine() {
         hasAppeared = false
+        contentRevealed = false
+        dispatchedEntryAction = false
+        revealFallbackWorkItem?.cancel()
+        revealFallbackWorkItem = nil
         guard let engine else { return }
         // If a newer presentation already adopted this engine, leave it untouched —
         // detaching its WebView or clearing its presenter would break that one.
@@ -618,6 +805,7 @@ open class LoopsAIChatViewController: UIViewController {
     }
 
     deinit {
+        revealFallbackWorkItem?.cancel()
         // Safety net for a cold engine that teardown didn't reach (e.g. dealloc
         // without viewDidDisappear). Warm engines are owned by the pool — leave them.
         if let engine, !config.keepAliveEnabled {
@@ -648,7 +836,15 @@ extension LoopsAIChatViewController: WKNavigationDelegate {
         decisionHandler(.cancel)
     }
 
+    public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        productQuestionNavigationInFlight = false
+    }
+
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if launchSearchNavigationInFlight {
+            pendingLaunchSearch = nil
+            launchSearchNavigationInFlight = false
+        }
         // Visual readiness only — the bridge-level `ready` action drives init.
         activityIndicator.stopAnimating()
         UIView.animate(withDuration: 0.25) {
@@ -658,12 +854,14 @@ extension LoopsAIChatViewController: WKNavigationDelegate {
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        launchSearchNavigationInFlight = false
         activityIndicator.stopAnimating()
         showErrorView()
         delegate?.loopsAIChat(self, didFailWith: .load(underlying: error.localizedDescription))
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        launchSearchNavigationInFlight = false
         activityIndicator.stopAnimating()
         showErrorView()
         delegate?.loopsAIChat(self, didFailWith: .load(underlying: error.localizedDescription))

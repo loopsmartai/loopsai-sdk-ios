@@ -20,9 +20,10 @@ public enum LoopsAIChat {
         from viewController: UIViewController,
         config: LoopsAIChatConfig,
         style: LoopsAIChatPresentationStyle = .fullScreen,
-        delegate: LoopsAIChatDelegate? = nil
+        delegate: LoopsAIChatDelegate? = nil,
+        cartHandler: LoopsAICartHandler? = nil
     ) -> LoopsAIChatViewController {
-        let chatVC = LoopsAIChatViewController(config: config, delegate: delegate)
+        let chatVC = LoopsAIChatViewController(config: config, delegate: delegate, cartHandler: cartHandler)
 
         switch style {
         case .fullScreen:
@@ -55,9 +56,10 @@ public enum LoopsAIChat {
     public static func push(
         from navigationController: UINavigationController,
         config: LoopsAIChatConfig,
-        delegate: LoopsAIChatDelegate? = nil
+        delegate: LoopsAIChatDelegate? = nil,
+        cartHandler: LoopsAICartHandler? = nil
     ) -> LoopsAIChatViewController {
-        let chatVC = LoopsAIChatViewController(config: config, delegate: delegate)
+        let chatVC = LoopsAIChatViewController(config: config, delegate: delegate, cartHandler: cartHandler)
         navigationController.pushViewController(chatVC, animated: true)
         return chatVC
     }
@@ -87,6 +89,59 @@ public enum LoopsAIChat {
             }
             DispatchQueue.main.async { completion(available) }
         }.resume()
+    }
+
+    public static func fetchProductQuestions(
+        agentId: String,
+        productCode: String? = nil,
+        productUrl: String? = nil,
+        locale: String? = nil,
+        environment: LoopsEnvironment = .production,
+        completion: @escaping (LoopsProductQuestionsResult) -> Void
+    ) {
+        guard let url = LoopsProductQuestionsEndpoint.url(
+            agentId: agentId,
+            productCode: productCode,
+            productUrl: productUrl,
+            locale: locale,
+            environment: environment
+        ) else {
+            DispatchQueue.main.async {
+                completion(LoopsProductQuestionsResult(questions: [], product: nil))
+            }
+            return
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = LoopsProductQuestionsEndpoint.requestTimeout
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let result = LoopsProductQuestionsEndpoint.parse(data: data, statusCode: status)
+            DispatchQueue.main.async { completion(result) }
+        }.resume()
+    }
+
+    public static func fetchProductQuestions(
+        agentId: String,
+        productCode: String? = nil,
+        productUrl: String? = nil,
+        locale: String? = nil,
+        environment: LoopsEnvironment = .production
+    ) async -> LoopsProductQuestionsResult {
+        guard let url = LoopsProductQuestionsEndpoint.url(
+            agentId: agentId,
+            productCode: productCode,
+            productUrl: productUrl,
+            locale: locale,
+            environment: environment
+        ) else {
+            return LoopsProductQuestionsResult(questions: [], product: nil)
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = LoopsProductQuestionsEndpoint.requestTimeout
+        guard let (data, response) = try? await URLSession.shared.data(for: request)
+        else { return LoopsProductQuestionsResult(questions: [], product: nil) }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        return LoopsProductQuestionsEndpoint.parse(data: data, statusCode: status)
     }
 
     /// Drop every kept-alive chat runtime (the warm `WKWebView` pool). Call on
