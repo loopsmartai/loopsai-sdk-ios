@@ -167,7 +167,14 @@ SwiftUI exposes the same via closures on `LoopsAIChatView` (`onReady`,
 ## Analytics
 
 Analytics flow through the SDK on the **`ios`** channel, so app and web
-reports share one taxonomy. The web runtime emits canonical events; the SDK
+reports share one taxonomy. Two separate paths live under this heading:
+`LoopsAnalyticsDispatcher` forwards chat widget events (and your own
+`dispatch(_:)` calls) to your own analytics provider — Firebase, Mixpanel, a
+webhook — plus the always-on Loops sink. `LoopsAIAnalytics` /
+`DataLayerCollector` are the separate collector that sends the app's commerce
+funnel to Loops AI Analytics.
+
+The web runtime emits canonical events; the SDK
 re-dispatches them natively (forcing `channel: "ios"` + `app_version` /
 `device` / `os_version`) to an always-on Loops sink plus your optional adapter.
 
@@ -208,11 +215,75 @@ let event = LoopsAnalyticsEvent(
 dispatcher.dispatch(event)   // forces channel:"ios" + native context
 ```
 
+### Native analytics collector
+
+Beyond relaying widget events, the SDK ships a **native collector** that
+captures app-side analytics itself. It starts **zero-touch**: creating any
+`LoopsAIChatConfig` (even for an availability probe, before any chat UI is
+shown) configures the pipeline. There is no endpoint or ingest configuration —
+the ingest host is derived from the chat environment.
+
+**Automatic events** — no code required: `screen_view` / `screen_exit` (with
+duration and scroll depth), tap interactions, session management (30 min idle
+timeout), anonymous visitor identity (UserDefaults, install-scoped), and `conversation_id`
+stitching once a chat conversation goes live.
+
+**Manual commerce events** for your funnel:
+
+```swift
+LoopsAIAnalytics.track("add_to_cart", properties: [
+    "value": 890.0, "currency": "TRY",
+    "items": [["product_id": "SKU-1", "price": 890.0, "quantity": 1]],
+])
+LoopsAIAnalytics.trackPurchase(transactionId: orderId, value: total, currency: "TRY", items: items)
+```
+
+Also available: `trackListingItemClick`, `trackSearchSubmit`,
+`trackSearchResultsUpdate`, `trackLinkClick`, `screen` (manual screen
+attribution), `captureDeepLink` (campaign attribution). Events tracked before
+the pipeline starts are buffered in memory (up to 50) and replayed in order.
+Consented events that cannot be delivered are kept on the device and sent later.
+
+**GA4/Firebase ingestion (opt-in)** — if your app already logs standard GA4
+e-commerce events (`view_item`, `view_item_list`, `select_item`,
+`add_to_cart`, `remove_from_cart`, `add_to_wishlist`, `begin_checkout`,
+`purchase`, `search`, `view_search_results`) through Firebase Analytics, the
+collector can observe them. It is off by default; enable it in the dashboard
+or with `LoopsAIAnalyticsOptions(autoHookFirebase: true)`. When Firebase is
+linked, its `logEvent` method is hooked once per process — the original
+implementation is always invoked, so your own Firebase reporting is
+unaffected and events simply fan out into the Loops pipeline as well. The web
+`dataLayer` contract is ingested the same way. Duplicate copies of one action
+arriving on different channels are deduplicated.
+
+**Consent** — the collector is quiet until consent: events are buffered
+on-device only and nothing transmits before a grant. Wire your CMP once:
+
+```swift
+LoopsAIChat.setAnalyticsConsent(granted)   // or viewController.setAnalyticsConsent(...)
+```
+
+Denying consent cancels in-flight sends, detaches every observer, and wipes
+persisted identity/cart state. The server can additionally dictate
+`consent_mode` (`auto_grant` / `explicit_opt_in`) remotely.
+
+**Controls** — merchant-side, no app update needed: an on/off switch per
+channel, a collector ruleset that maps merchant-specific event names onto
+the canonical funnel (e.g. `custom_add` → `add_to_cart`), and `capture_query`
+(off by default — query strings are stripped). Host-side opt-out:
+`LoopsAIAnalyticsOptions(enabled: false)` on the chat config disables the
+collector entirely. `autoTrackScreens` / `autoTrackTouches` can be turned off
+for fully manual instrumentation.
+
+**Privacy** — paths and properties are sanitized (numeric ids, emails and
+token-shaped segments are redacted); query strings are dropped unless
+explicitly enabled; no authentication credentials are ever collected.
+
 ---
 
 ## Native session
 
-The SDK owns the anonymous session natively (Keychain) and re-injects it on every
+The SDK owns the anonymous session natively (UserDefaults, install-scoped) and re-injects it on every
 WebView load, fixing the iOS WebKit storage-loss class of bugs (`mode=sdk`). It
 bootstraps against `POST /api/widget/session` with retry/backoff. No tokens or
 credentials are stored — only a pseudonymous anon id.

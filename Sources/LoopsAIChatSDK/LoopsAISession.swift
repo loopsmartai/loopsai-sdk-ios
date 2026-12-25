@@ -1,4 +1,5 @@
 import Foundation
+import LoopsAIAnalytics
 
 /// Native ownership of the anonymous widget session.
 ///
@@ -57,6 +58,15 @@ public final class LoopsSessionStore: @unchecked Sendable {
         if let agentId = payload["agentId"] as? String,
            let cid = payload["conversationId"] as? String, !cid.isEmpty {
             setConversationId(cid, for: agentId)
+        }
+        // Live-session signal for the analytics identity bridge — from here
+        // `conversation_id` joins the event envelope.
+        if let agentId = payload["agentId"] as? String {
+            LoopsAIAnalytics.markChatSessionActive(
+                agentId: agentId,
+                anonUserId: payload["anonUserId"] as? String,
+                conversationId: payload["conversationId"] as? String
+            )
         }
     }
 

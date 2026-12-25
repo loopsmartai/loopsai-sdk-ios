@@ -51,7 +51,7 @@ final class LoopsAIBridgeTests: XCTestCase {
     func testWebActionAllowlistMatchesContract() {
         let expected: Set<String> = [
             "ready", "closeChat", "openProduct", "openModule", "openExternalUrl",
-            "requestTokenRefresh", "trackEvent", "respondingStateChange",
+            "requestTokenRefresh", "trackEvent", "zestEvent", "respondingStateChange",
             "productQuoteChanged", "conversationActive", "newChatStarted",
             "persistSession", "overlayOpen", "overlayClosed", "cartRequest",
             "productQuestionStatus"

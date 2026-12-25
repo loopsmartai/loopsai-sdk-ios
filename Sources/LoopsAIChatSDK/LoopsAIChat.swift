@@ -1,5 +1,6 @@
 import UIKit
 import WebKit
+import LoopsAIAnalytics
 
 /// Entry point for presenting the Loops AI chat experience.
 ///
@@ -74,8 +75,17 @@ public enum LoopsAIChat {
     public static func fetchAvailability(
         agentId: String,
         environment: LoopsEnvironment = .production,
+        analytics: LoopsAnalyticsConfig = .default,
         completion: @escaping (Bool) -> Void
     ) {
+        // Zero-touch cold start: a pre-chat availability probe also starts
+        // the analytics collector, so catalog/detail steps before the first
+        // chat open are not lost.
+        LoopsAnalyticsCoordinator.shared.ensureStarted(
+            agentId: agentId,
+            environment: environment,
+            analytics: analytics
+        )
         let url = environment.baseURL.appendingPathComponent("api/embed/\(agentId)/style")
         URLSession.shared.dataTask(with: url) { data, _, error in
             var available = true
@@ -89,6 +99,23 @@ public enum LoopsAIChat {
             }
             DispatchQueue.main.async { completion(available) }
         }.resume()
+    }
+
+    /// Set the analytics consent state before any chat is presented — the
+    /// collector gate plus the web runtime gate on the next open. When a chat
+    /// is already presented prefer
+    /// ``LoopsAIChatViewController/setAnalyticsConsent(_:)``, which also
+    /// notifies the live runtime.
+    public static func setAnalyticsConsent(_ granted: Bool) {
+        LoopsAnalyticsCoordinator.shared.setConsent(granted)
+        LoopsChatWebViewPool.shared.broadcastAnalyticsConsent(granted)
+    }
+
+    /// Read-only snapshot of the current analytics session for the host's own
+    /// backend calls (Search API and friends) — `{id, sessionId, userId?}`.
+    /// Returns `nil` until the collector is started and consented.
+    public static func getAnalyticsClientContext() -> LoopsAIAnalyticsClientContext? {
+        LoopsAIAnalytics.getClientContext()
     }
 
     public static func fetchProductQuestions(
@@ -172,6 +199,7 @@ public enum LoopsAIChat {
     ) {
         LoopsChatWebViewPool.shared.purgeAll()
         sessionStore.reset()
+        LoopsAIAnalytics.clearChatSessionIdentity()
 
         let store = WKWebsiteDataStore.default()
         let types = WKWebsiteDataStore.allWebsiteDataTypes()

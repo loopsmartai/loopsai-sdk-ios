@@ -112,6 +112,15 @@ public struct LoopsAIChatConfig: Sendable {
         self.entryPoint = entryPoint
         self.initialSearchQuery = initialSearchQuery
         self.initialSearchProductsOnly = initialSearchProductsOnly
+
+        // Zero-touch analytics cold start: creating a config (any entry
+        // point, even a pre-chat `fetchAvailability`-style probe) starts the
+        // collector pipeline.
+        LoopsAnalyticsCoordinator.shared.ensureStarted(
+            agentId: agentId,
+            environment: environment,
+            analytics: analytics
+        )
     }
 
     var baseURL: URL { environment.baseURL }

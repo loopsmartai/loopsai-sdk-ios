@@ -26,6 +26,7 @@ enum LoopsAIBridgeProtocol {
         case openExternalUrl
         case requestTokenRefresh
         case trackEvent              // analytics passthrough
+        case zestEvent               // Loops AI Analytics widget event mirror
         case respondingStateChange
         case productQuoteChanged
         case conversationActive

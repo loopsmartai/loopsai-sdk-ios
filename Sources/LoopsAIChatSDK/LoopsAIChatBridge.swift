@@ -1,5 +1,6 @@
 import Foundation
 import WebKit
+import LoopsAIAnalytics
 
 /// Native side of the `mode=sdk` bridge (native channel).
 ///
@@ -62,6 +63,24 @@ final class LoopsAIChatBridge: NSObject, WKScriptMessageHandler {
         case .trackEvent:
             engine.handleTrackEvent(payload)
             return
+        case .zestEvent:
+            // A second agent's chat starting analytics does not stop this
+            // engine's webview from staying warm and still posting events —
+            // only forward when this engine's agent is the active one. On an
+            // uncached launch `_currentAgentId` is still nil until the remote
+            // config creates the core — the coordinator's pending agent is
+            // the correct check there so early impressions aren't dropped.
+            guard engine.config.agentId ==
+                (LoopsAIAnalytics._currentAgentId ?? LoopsAnalyticsCoordinator.shared.pendingAgentId)
+            else { return }
+            LoopsAIAnalytics.handleWidgetBridgeEvent(payload)
+            return
+        case .conversationActive:
+            LoopsAIAnalytics.markChatSessionActive(
+                agentId: engine.config.agentId, anonUserId: nil, conversationId: nil)
+            guard let vc = engine.presenter else { return }
+            vc.delegate?.loopsAIChatDidBecomeConversationActive(vc)
+            return
         case .overlayOpen, .overlayClosed:
             engine.webOverlayDidChange(opened: action == .overlayOpen)
         default:
@@ -77,9 +96,11 @@ final class LoopsAIChatBridge: NSObject, WKScriptMessageHandler {
             delegate?.loopsAIChatDidRequestClose(vc)
 
         case .openProduct, .openModule:
+            feedAnalyticsProductContext(payload)
             delegate?.loopsAIChat(vc, didReceiveMessageEvent: ["action": action.rawValue, "payload": payload])
 
         case .openExternalUrl:
+            feedAnalyticsProductContext(payload)
             if let urlString = payload["url"] as? String, let url = URL(string: urlString) {
                 delegate?.loopsAIChat(vc, didRequestOpenURL: url)
             }
@@ -94,9 +115,6 @@ final class LoopsAIChatBridge: NSObject, WKScriptMessageHandler {
         case .productQuoteChanged:
             delegate?.loopsAIChat(vc, didChangeProductQuote: Self.parseQuote(payload))
 
-        case .conversationActive:
-            delegate?.loopsAIChatDidBecomeConversationActive(vc)
-
         case .productQuestionStatus:
             vc.didReceiveProductQuestionStatus(payload)
 
@@ -109,9 +127,33 @@ final class LoopsAIChatBridge: NSObject, WKScriptMessageHandler {
         case .cartRequest:
             handleCartRequest(message, vc: vc)
 
-        case .ready, .persistSession, .trackEvent:
+        case .ready, .persistSession, .trackEvent, .zestEvent, .conversationActive:
             break  // handled above
         }
+    }
+
+    /// Widget-driven product navigation feeds the analytics session catalog
+    /// — the touched product can then be attributed on subsequent native
+    /// screens (detail screen the host opens).
+    private func feedAnalyticsProductContext(_ payload: [String: Any]) {
+        let product = (payload["product"] as? [String: Any]) ?? payload
+        let code = (product["code"] as? String)
+            ?? (product["productCode"] as? String)
+            ?? (product["product_id"] as? String)
+        guard let code, !code.isEmpty else { return }
+        var fields: [String: Any] = ["product_id": code]
+        for (key, target) in ["name": "item_name", "price": "price", "currency": "currency"] {
+            if let v = product[key] { fields[target] = v }
+        }
+        ProductCatalog.shared.remember(productId: code, fields: fields)
+        LoopsAIAnalytics.updateProductContext(
+            productCode: code,
+            productName: product["name"] as? String,
+            productPrice: product["price"] as? String,
+            productCurrency: product["currency"] as? String,
+            pageType: "detail",
+            agentId: engine?.config.agentId
+        )
     }
 
     private func handleCartRequest(_ message: LoopsAIInboundMessage, vc: LoopsAIChatViewController) {
