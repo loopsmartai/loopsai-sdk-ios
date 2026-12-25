@@ -1,6 +1,7 @@
 import UIKit
 import WebKit
 import SafariServices
+import LoopsAIAnalytics
 
 open class LoopsAIChatViewController: UIViewController {
     public let config: LoopsAIChatConfig
@@ -77,6 +78,9 @@ open class LoopsAIChatViewController: UIViewController {
             pendingLaunchSearch = (query, config.initialSearchProductsOnly)
         }
         modalPresentationStyle = .fullScreen
+        if let initialContext = config.initialContext {
+            feedAnalyticsProductContext(initialContext)
+        }
     }
 
     @available(*, unavailable)
@@ -364,6 +368,7 @@ open class LoopsAIChatViewController: UIViewController {
     // MARK: - Public API (native → web)
 
     public func updateContext(_ context: LoopsAIChatContext) {
+        feedAnalyticsProductContext(context)
         guard let webView, isWebReady else { return }
         bridge.sendUpdateContext(to: webView, context: context)
     }
@@ -479,6 +484,7 @@ open class LoopsAIChatViewController: UIViewController {
         pendingLaunchSearch = nil
         launchSearchNavigationInFlight = false
         sessionStore.setConversationId(nil, for: config.agentId)
+        LoopsAIAnalytics.invalidateChatSession(agentId: config.agentId)
         startFreshOnNextLoad = true
         isWebReady = false
         loadChat()
@@ -492,8 +498,12 @@ open class LoopsAIChatViewController: UIViewController {
     /// simply ignore the action).
     /// - Parameter granted: `true` to grant analytics consent, `false` to deny it.
     public func setAnalyticsConsent(_ granted: Bool) {
-        guard let webView, isWebReady else { return }
-        bridge.send(.setAnalyticsConsent, payload: ["granted": granted], to: webView)
+        LoopsAnalyticsCoordinator.shared.setConsent(granted)
+        LoopsAIAnalytics.setConsent(granted)
+        LoopsChatWebViewPool.shared.broadcastAnalyticsConsent(granted)
+        if let webView, isWebReady {
+            bridge.send(.setAnalyticsConsent, payload: ["granted": granted], to: webView)
+        }
     }
 
     /// Clear the active product quote in the conversation
@@ -512,6 +522,22 @@ open class LoopsAIChatViewController: UIViewController {
     public func closeOverlays() {
         guard let webView, isWebReady else { return }
         bridge.send(.closeOverlays, to: webView)
+    }
+
+    /// Host-reported `productContext` → the analytics screen context +
+    /// session catalog (emits no event; subsequent commerce events carry it).
+    private func feedAnalyticsProductContext(_ context: LoopsAIChatContext) {
+        guard let product = context.productContext else { return }
+        let code = product["productCode"] ?? product["code"] ?? product["product_id"]
+        guard let code, !code.isEmpty else { return }
+        LoopsAIAnalytics.updateProductContext(
+            productCode: code,
+            productName: product["name"],
+            productPrice: product["price"],
+            productCurrency: product["currency"],
+            pageType: product["pageType"] ?? product["page_type"],
+            agentId: config.agentId
+        )
     }
 
     /// Tell the web runtime the mobile/compact layout state changed
@@ -796,6 +822,7 @@ open class LoopsAIChatViewController: UIViewController {
             LoopsChatWebViewPool.shared.release(engine)
         } else {
             // Cold mode: this controller solely owns the engine — fully dispose it.
+            LoopsChatWebViewPool.shared.untrack(engine)
             engine.webView.stopLoading()
             engine.webView.configuration.userContentController
                 .removeScriptMessageHandler(forName: LoopsAIChatBridge.handlerName)
@@ -809,6 +836,7 @@ open class LoopsAIChatViewController: UIViewController {
         // Safety net for a cold engine that teardown didn't reach (e.g. dealloc
         // without viewDidDisappear). Warm engines are owned by the pool — leave them.
         if let engine, !config.keepAliveEnabled {
+            LoopsChatWebViewPool.shared.untrack(engine)
             engine.webView.configuration.userContentController
                 .removeScriptMessageHandler(forName: LoopsAIChatBridge.handlerName)
         }

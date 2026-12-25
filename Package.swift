@@ -11,18 +11,32 @@ let package = Package(
         .library(
             name: "LoopsAIChatSDK",
             targets: ["LoopsAIChatSDK"]
+        ),
+        .library(
+            name: "LoopsAIAnalytics",
+            targets: ["LoopsAIAnalytics"]
         )
     ],
     targets: [
         .target(
-            name: "LoopsAIChatSDK",
+            name: "LoopsAIAnalytics",
             dependencies: [],
+            path: "Sources/LoopsAIAnalytics"
+        ),
+        .target(
+            name: "LoopsAIChatSDK",
+            dependencies: ["LoopsAIAnalytics"],
             path: "Sources/LoopsAIChatSDK"
         ),
         .testTarget(
             name: "LoopsAIChatSDKTests",
-            dependencies: ["LoopsAIChatSDK"],
+            dependencies: ["LoopsAIChatSDK", "LoopsAIAnalytics"],
             path: "Tests/LoopsAIChatSDKTests"
+        ),
+        .testTarget(
+            name: "LoopsAIAnalyticsTests",
+            dependencies: ["LoopsAIAnalytics"],
+            path: "Tests/LoopsAIAnalyticsTests"
         )
     ]
 )

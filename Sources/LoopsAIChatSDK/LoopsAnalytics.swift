@@ -1,4 +1,5 @@
 import Foundation
+import LoopsAIAnalytics
 
 /// A transport for canonical analytics events — the event schema shared with the
 /// web runtime. Each adapter relabels/delivers to one target; the dispatcher
@@ -26,7 +27,21 @@ public final class LoopsAnalyticsDispatcher: Sendable {
     /// Fan a canonical event out to the always-on Loops sink plus the optional
     /// customer adapter. Public so a host can emit its own native events (e.g. a
     /// commerce funnel) through the same pipeline the bridge uses.
+    ///
+    /// Host-originated events also feed `DataLayerCollector` — they are the
+    /// app's own funnel signals, attributed `app_ios`.
     public func dispatch(_ event: LoopsAnalyticsEvent) {
+        sink?.send(event)
+        customer?.send(event)
+        DataLayerCollector.shared.ingest(
+            name: event.event, payload: event.payload, source: .dispatcher)
+    }
+
+    /// Widget-originated `trackEvent` fan-out — sink + customer ONLY.
+    /// Widget actions reach Loops AI Analytics through the `zestEvent` bridge
+    /// (`source: "widget"`); feeding the collector here would double-count
+    /// every widget interaction as a host event.
+    func dispatchFromWidget(_ event: LoopsAnalyticsEvent) {
         sink?.send(event)
         customer?.send(event)
     }
@@ -106,10 +121,18 @@ public struct LoopsAnalyticsConfig: Sendable {
     public var loopsSinkEndpoint: URL?
     /// The customer destination, if any (webhook / provider via `.block`).
     public var customerAdapter: (any LoopsAnalyticsAdapter)?
+    /// Loops AI Analytics collector overrides — `nil` fields defer to the
+    /// remote `zestConfig` decision.
+    public var loopsAIAnalytics: LoopsAIAnalyticsOptions?
 
-    public init(loopsSinkEndpoint: URL? = nil, customerAdapter: (any LoopsAnalyticsAdapter)? = nil) {
+    public init(
+        loopsSinkEndpoint: URL? = nil,
+        customerAdapter: (any LoopsAnalyticsAdapter)? = nil,
+        loopsAIAnalytics: LoopsAIAnalyticsOptions? = nil
+    ) {
         self.loopsSinkEndpoint = loopsSinkEndpoint
         self.customerAdapter = customerAdapter
+        self.loopsAIAnalytics = loopsAIAnalytics
     }
 
     public static let `default` = LoopsAnalyticsConfig()

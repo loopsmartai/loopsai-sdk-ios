@@ -64,6 +64,7 @@ final class LoopsChatEngine {
         self.config = config
         self.sessionStore = sessionStore
         self.analyticsDispatcher = analyticsDispatcher
+        LoopsChatWebViewPool.shared.track(self)
         loadingObservation = webView.observe(\.isLoading, options: [.new]) { [weak self] webView, _ in
             guard webView.isLoading else { return }
             DispatchQueue.main.async {
@@ -93,6 +94,12 @@ final class LoopsChatEngine {
             didSendInit = true
             let activeConfig = presenter?.config ?? config
             bridge.sendInitConfig(to: webView, config: activeConfig, hasCartHandler: presenter?.cartHandler != nil)
+            // Mirrors the web runtime's own `sendInitMessages`: a consent the
+            // host granted before `ready` still reaches the web consent gate.
+            if let consent = LoopsChatWebViewPool.shared.lastAnalyticsConsent
+                ?? activeConfig.analytics.loopsAIAnalytics?.consentGiven {
+                bridge.send(.setAnalyticsConsent, payload: ["granted": consent], to: webView)
+            }
             bridge.sendInitContext(to: webView, config: activeConfig)
         }
         presenter?.engineDidBecomeReady()
@@ -108,7 +115,7 @@ final class LoopsChatEngine {
             conversationId: sessionStore.conversationId(for: config.agentId)
         )
         guard let event = LoopsAnalyticsEvent(bridgePayload: payload, context: context) else { return }
-        analyticsDispatcher.dispatch(event)
+        analyticsDispatcher.dispatchFromWidget(event)
         if let vc = presenter {
             vc.delegate?.loopsAIChat(vc, didEmitAnalyticsEvent: event)
         }
@@ -127,11 +134,41 @@ final class LoopsChatWebViewPool {
     static let shared = LoopsChatWebViewPool()
     private init() {}
 
-    /// Keyed by agent + environment + locale. Small cap: a host app almost always
-    /// loads a single agent, and each warm engine retains a live web process.
+    /// Last host CMP verdict — replayed into every engine's init handshake.
+    var lastAnalyticsConsent: Bool?
+
+    /// `setAnalyticsConsent` — records the verdict and broadcasts to every
+    /// ready engine (presented or warm); engines that aren't ready get it
+    /// through the init handshake via `lastAnalyticsConsent`. Marshalled to
+    /// main — `WKWebView.evaluateJavaScript` and the `warm` map are
+    /// main-thread owned, but the static consent API can be called from any
+    /// CMP callback thread.
+    func broadcastAnalyticsConsent(_ granted: Bool) {
+        let apply = {
+            self.lastAnalyticsConsent = granted
+            var targets = Set<ObjectIdentifier>()
+            for engine in Array(self.warm.values) + self.live.allObjects where engine.isWebReady {
+                guard targets.insert(ObjectIdentifier(engine)).inserted else { continue }
+                engine.bridge.send(.setAnalyticsConsent, payload: ["granted": granted], to: engine.webView)
+            }
+        }
+        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
+    }
+
     private var warm: [String: LoopsChatEngine] = [:]
+    private let live = NSHashTable<LoopsChatEngine>.weakObjects()
     private var lru: [String] = []
     private let maxWarm = 2
+
+    func track(_ engine: LoopsChatEngine) {
+        let add = { self.live.add(engine) }
+        if Thread.isMainThread { add() } else { DispatchQueue.main.async(execute: add) }
+    }
+
+    func untrack(_ engine: LoopsChatEngine) {
+        let remove = { self.live.remove(engine) }
+        if Thread.isMainThread { remove() } else { DispatchQueue.main.async(execute: remove) }
+    }
 
     /// A `WKWebViewConfiguration` wired to the persistent data store. The caller
     /// adds its own script-message handler to the returned controller before
@@ -187,6 +224,7 @@ final class LoopsChatWebViewPool {
     }
 
     private func tearDown(_ engine: LoopsChatEngine) {
+        live.remove(engine)
         engine.webView.stopLoading()
         engine.webView.configuration.userContentController
             .removeScriptMessageHandler(forName: LoopsAIChatBridge.handlerName)
